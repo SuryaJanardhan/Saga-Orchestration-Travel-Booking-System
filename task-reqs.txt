@@ -1,0 +1,454 @@
+
+Objective
+Build a multi-service travel booking system using the Saga orchestration pattern to manage distributed transactions. You will learn to implement compensating transactions for handling failures, manage distributed state, and ensure data consistency across microservices. This pattern is critical for building resilient, scalable applications in e-commerce, finance, and logistics.
+
+Description
+Background
+In a microservices architecture, maintaining data consistency across service boundaries is a major challenge. Traditional monolithic applications rely on local database transactions that guarantee Atomicity, Consistency, Isolation, and Durability (ACID). If a complex operation fails halfway through, the database can simply roll back all changes, leaving the system in a consistent state.
+
+However, when business logic spans multiple independent microservices—each with its own isolated database—a local database transaction is no longer sufficient. You cannot simply "roll back" a transaction across network boundaries natively without introducing heavy, distributed locking protocols like Two-Phase Commit (2PC). Unfortunately, 2PC is notoriously slow, blocks resources, and introduces single points of failure, making it entirely unsuited for highly available, high-throughput microservices.
+
+The Saga Pattern The Saga pattern solves this problem by structuring a long-running distributed transaction as a sequence of smaller, local transactions. Each step is handled by a single microservice, which updates its local database and publishes an event or returns a success response.
+
+Crucially, if any local transaction fails—perhaps a flight is fully booked, or a credit card is declined—the Saga pattern executes a series of compensating transactions to explicitly undo the preceding successful operations. This approach trades strict ACID properties for Base (Basically Available, Soft state, Eventual consistency), ensuring overall system consistency without requiring distributed locks.
+
+Orchestration vs. Choreography There are two primary ways to coordinate a Saga:
+
+Choreography: Services react to domain events (e.g., via Apache Kafka or RabbitMQ) without a central controller. While highly decoupled, choreography can become incredibly difficult to monitor and debug as workflows grow complex. It can lead to cyclical dependencies and a lack of visibility into the overall transaction state.
+Orchestration: A central "Orchestrator" service acts as the transaction manager. It explicitly commands participant services to execute local transactions, tracks the overall status in its own database, and directs the rollback sequence if a failure occurs.
+In this project, you will implement an Orchestration-based Saga. Orchestration provides centralized visibility, simpler workflow management, and a clear state machine, making it the industry standard for complex, strictly ordered business processes like a multi-step travel booking system.
+
+Expand
+Participant Services
+
+Orchestration Layer
+
+Client Layer
+
+Reads / Writes State
+
+POST /bookings
+
+1. Reserve Flight
+2. Reserve Hotel
+3. Reserve Car
+4. Process Payment
+Web / Mobile Client
+
+Booking Orchestrator Service
+
+Saga State DB (PostgreSQL)
+
+Flight Service
+
+Hotel Service
+
+Car Rental Service
+
+Payment Service
+
+System Architecture and Requirements
+Your task is to build a containerized suite of microservices simulating a comprehensive travel booking ecosystem. The ecosystem includes one central orchestrator and four distinct participant services.
+
+The Participant Services
+Flight Service: Manages flight reservations.
+Hotel Service: Manages hotel room reservations.
+Car Service: Manages car rental reservations.
+Payment Service: Processes credit card transactions and issues refunds.
+The Orchestrator
+The Booking Orchestrator coordinates the entire flow. When a user submits a booking request, the Orchestrator must:
+
+Persist a new Saga record in its database with a status of STARTED.
+Log the initiation of the flight reservation step.
+Make an HTTP POST request to the Flight Service.
+Upon success, log the completion of the flight step and move to the Hotel Service, followed by the Car Service, and finally the Payment Service.
+If all steps succeed, mark the overall Saga status as COMPLETED.
+The Compensation Workflow (Failure Handling)
+If any step in the sequence fails (e.g., the Hotel Service returns a 500 error or times out), the Orchestrator must immediately halt forward progress and begin rolling back.
+
+For example, if the Flight Service succeeds, but the Hotel Service fails:
+
+The Orchestrator logs the Hotel Service failure.
+The Orchestrator issues a compensating request (HTTP DELETE) to the Flight Service to cancel the previously successful flight reservation.
+The Orchestrator logs the successful compensation.
+The Orchestrator marks the overall Saga status as FAILED.
+Implementation Details
+Step 1: Project Setup and Repository Structure
+You must design a clean, logical repository structure to house your microservices. A monorepo approach is highly recommended for ease of development and submission. You may use any programming language (e.g., Node.js, Python, Go, Java), but you must ensure all services can be started via a single Docker Compose command.
+
+Your folder structure should look similar to this:
+
+project-root/
+├── docker-compose.yml       // Master orchestration file
+├── .env.example             // Documented environment variables
+├── README.md                // Project documentation
+├── database/
+│   └── init.sql             // PostgreSQL schema definition
+├── orchestrator-service/
+│   ├── Dockerfile
+│   ├── src/                 // Orchestrator source code
+│   └── package.json         // (Or equivalent dependency file)
+├── flight-service/
+│   ├── Dockerfile
+│   └── src/
+├── hotel-service/
+│   ├── Dockerfile
+│   └── src/
+├── car-service/
+│   ├── Dockerfile
+│   └── src/
+└── payment-service/
+    ├── Dockerfile
+    └── src/
+Step 2: Database Design and State Management
+The Saga pattern fundamentally relies on persistent state tracking. If the Orchestrator crashes midway through a booking, it must be able to reboot, read the database, and determine exactly where it left off to resume or roll back the transaction.
+
+You must use a relational database (PostgreSQL is recommended) for the Orchestrator. The schema must contain at least two tables:
+
+sagas: Tracks the high-level state of a booking (e.g., STARTED, COMPLETED, FAILED).
+saga_logs: An append-only audit trail that records every single action and compensation attempted, allowing you to reconstruct the timeline of events.
+Review the specific schema requirements detailed in the core requirement database-schema. You must include an init.sql file that Docker Compose will automatically mount and execute to bootstrap these tables on startup.
+
+Step 3: Containerization and Docker Compose
+To ensure your application is reproducible and independently verifiable, it must be fully containerized. You must write a Dockerfile for each of the five services.
+
+Next, you will define the docker-compose.yml file. This file must handle service discovery, network isolation, database initialization, and startup ordering.
+
+Critical Concept: Startup Dependencies In a microservices environment, services often crash on startup if their dependencies (like the database) are not yet ready to accept connections. You must configure Docker Compose healthcheck attributes for every service. The Orchestrator must use the depends_on block with the condition: service_healthy flag to guarantee it only boots once the database and all participant services are fully online and responsive.
+
+# Example docker-compose.yml snippet
+services:
+  db:
+    image: postgres:14
+    environment:
+      POSTGRES_USER: saga_user
+      POSTGRES_PASSWORD: saga_password
+      POSTGRES_DB: saga_db
+    volumes:
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saga_user -d saga_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  orchestrator:
+    build: ./orchestrator-service
+    environment:
+      - DATABASE_URL=postgresql://saga_user:saga_password@db:5432/saga_db
+      - FLIGHT_SERVICE_URL=http://flight-service:3000
+      # ... other URLs
+    depends_on:
+      db:
+        condition: service_healthy
+      flight-service:
+        condition: service_healthy
+Step 4: Implementing the Participant Services
+Each participant service acts as an independent domain boundary. For the scope of this project, these services do not require persistent databases; storing their active reservations in memory (e.g., a simple Dictionary or Map) is perfectly acceptable to simplify the architecture.
+
+Each service must expose a standard API contract. See the service-apis requirement for exact specifications.
+
+The Necessity of Idempotency In distributed systems, network partitions or timeouts can cause the Orchestrator to retry a request that was actually successful on the participant's end. If the Orchestrator retries a flight booking, the Flight Service must not create a duplicate booking. It should recognize the duplicate request and return the existing reservation ID.
+
+While strict idempotency key validation is beyond the programmatic evaluation constraints of this task, you should design your service controllers with idempotency in mind as a best practice.
+
+// Example pseudo-code for a Participant Service (Flight Service)
+const reservations = new Map();
+
+app.post('/reservations', (req, res) => {
+  // In a production app, you would check for an Idempotency-Key header
+  // and ensure you aren't double-booking the user.
+  
+  // Check for the simulated failure flag required by testing scenarios
+  if (req.body.failAt === 'flight') {
+    return res.status(500).json({ error: 'Simulated flight failure' });
+  }
+
+  const reservationId = uuidv4();
+  reservations.set(reservationId, { status: 'CONFIRMED', data: req.body });
+  
+  return res.status(201).json({ reservationId });
+});
+
+app.delete('/reservations/:id', (req, res) => {
+  // Compensating transaction
+  const { id } = req.params;
+  if (reservations.has(id)) {
+    reservations.delete(id);
+    // Log cancellation
+  }
+  return res.status(204).send();
+});
+Step 5: Implementing the Orchestrator Logic
+The Orchestrator is the brain of the system. It exposes endpoints to trigger new bookings, check booking status, and view the saga audit log.
+
+When POST /bookings is called, the Orchestrator should initiate the workflow:
+
+// Pseudo-code for Orchestrator workflow
+async function executeBookingSaga(bookingRequest) {
+  const sagaId = generateUuid();
+  await createSagaRecord(sagaId, 'STARTED');
+
+  try {
+    // Step 1: Flight
+    await logSagaStep(sagaId, 'RESERVE_FLIGHT', 'STARTED');
+    const flightRes = await callFlightService(bookingRequest);
+    await logSagaStep(sagaId, 'RESERVE_FLIGHT', 'COMPLETED');
+    await updateSagaState(sagaId, { flightReservationId: flightRes.id });
+
+    // Step 2: Hotel
+    await logSagaStep(sagaId, 'RESERVE_HOTEL', 'STARTED');
+    const hotelRes = await callHotelService(bookingRequest);
+    // ... continue for Car and Payment
+
+    await markSagaCompleted(sagaId);
+  } catch (error) {
+    // Failure detected. Initiate Compensation Workflow.
+    await executeCompensation(sagaId);
+  }
+}
+Handling Compensation Your executeCompensation logic must carefully inspect the database or in-memory state to determine exactly which steps completed successfully. It must then fire compensating requests in strict reverse order of execution. If Payment failed, you must cancel the Car, then the Hotel, then the Flight. Do not blindly fire compensations for steps that never started.
+
+Handling Timeouts Network requests are unreliable. The Orchestrator must enforce strict timeouts when calling participant services. If the Car service takes 35 seconds to respond (a scenario required by the timeout-handling requirement), the Orchestrator's HTTP client must abort the request after 30 seconds, treat it as a hard failure, and immediately begin the compensation workflow for the Flight and Hotel reservations.
+
+Implementation Guidelines
+Environment Variables: Never commit raw database passwords or service URLs. Rely entirely on environment variables populated via your .env configuration or Docker Compose environment mapping.
+Error Handling: Structure your HTTP clients to correctly parse non-2xx status codes as errors, throwing exceptions that can be cleanly caught by your Saga state machine.
+Logging: Implement descriptive console logging in the Orchestrator. When a failure occurs, logging "Compensating Hotel Service for Saga {ID}" will save you hours of debugging time.
+Stateless HTTP: Ensure that all inter-service communication happens via standard HTTP REST conventions. Do not use shared databases between services; the Orchestrator's database is strictly for the Orchestrator.
+FAQ
+Q: Can I use an existing workflow engine like Temporal, Cadence, or AWS Step Functions?
+A: No. The primary learning objective of this task is to understand the low-level mechanics of distributed state management and compensation. You must build the state machine and coordination logic manually using code and a relational database.
+Q: How does the evaluation script test failures?
+A: As defined in the post-booking-failure-compensation requirement, the evaluation script will pass a special payload variable (e.g., "failAt": "hotel"). Your participant services must look for this payload and intentionally throw a 500 or 409 error, allowing the orchestrator to detect the failure and trigger the rollback.
+Q: Do the participant services need persistent databases?
+A: No. For the scope of this project, the Flight, Hotel, Car, and Payment services may store their state in memory (e.g., using Maps or Arrays). Only the Orchestrator requires a persistent database (PostgreSQL) to store the Saga records and logs.
+Q: What happens if a compensating transaction fails?
+A: In a production system, failed compensations require infinite retries, dead-letter queues, or manual operator intervention. For this project, you may assume that compensating transactions (e.g., the DELETE endpoints) will always succeed.
+Q: Is there a difference between the saga status and the saga log?
+A: Yes. The status (GET /bookings/{id}) returns the current holistic state of the transaction (IN_PROGRESS, COMPLETED, FAILED) and references to successful resource IDs. The log (GET /sagas/{id}/log) returns a granular, time-stamped array of every individual action and compensation taken.
+Core Requirements
+1.
+The system must be fully containerized using Docker and orchestrated with a single docker-compose.yml file. This setup should define all required services and include health checks to ensure dependencies start in the correct order.
+
+File Location: docker-compose.yml (repository root)
+
+Required Services:
+
+orchestrator: The main booking orchestrator service.
+flight_service: The flight reservation service.
+hotel_service: The hotel reservation service.
+car_service: The car rental service.
+payment_service: The payment processing service.
+db: A PostgreSQL or MySQL database service.
+Requirements:
+
+Each of the 6 services must be defined in the docker-compose.yml file.
+Every service must have a healthcheck instruction.
+The orchestrator service must use depends_on with condition: service_healthy for the db service and all participant services it calls.
+Verification:
+
+Run docker-compose up --build -d.
+Verify that all 6 containers start and become healthy within 3 minutes.
+Check that the orchestrator starts only after its dependencies are healthy.
+2.
+An .env.example file must be present in the root directory to document all environment variables required to run the application services.
+
+File Location: .env.example (repository root)
+
+Required Content:
+
+Must include all environment variables for the orchestrator, such as DATABASE_URL and the URLs for each participant service (e.g., FLIGHT_SERVICE_URL).
+Must include any environment variables needed by the participant services.
+Values should be placeholders (e.g., your_secret_key_here), not real secrets.
+Verification:
+
+Check for the existence of the .env.example file at the repository root.
+Verify it contains keys for the database connection string and all participant service URLs.
+3.
+The database must contain tables to persist the state of each saga instance and a detailed log of all steps taken.
+
+Database Schema: An initialization script (e.g., init.sql) should create the following tables:
+
+Table: sagas
+
+saga_id: UUID (PRIMARY KEY, NOT NULL) - Unique identifier for the saga instance.
+status: VARCHAR (NOT NULL) - Current status (e.g., STARTED, COMPLETED, FAILED).
+current_step: VARCHAR (NOT NULL) - The last successfully completed step.
+created_at: TIMESTAMP (DEFAULT NOW()).
+updated_at: TIMESTAMP (DEFAULT NOW()).
+Table: saga_logs
+
+log_id: SERIAL/INT (PRIMARY KEY) - Auto-incrementing log entry ID.
+saga_id: UUID (NOT NULL, FOREIGN KEY to sagas.saga_id) - The associated saga instance.
+step_name: VARCHAR (NOT NULL) - Name of the step (e.g., RESERVE_FLIGHT).
+status: VARCHAR (NOT NULL) - Status of the step (e.g., STARTED, COMPLETED, FAILED).
+details: TEXT (NULL) - Additional details or error messages.
+created_at: TIMESTAMP (DEFAULT NOW()).
+Verification:
+
+After docker-compose up, connect to the db container.
+Verify that the sagas and saga_logs tables exist with the specified columns, data types, and foreign key constraints.
+4.
+The Flight, Hotel, Car, and Payment services must expose consistent APIs for executing actions and their compensations. These endpoints will be called by the orchestrator.
+
+Required Endpoints for Flight, Hotel, and Car Services:
+
+POST /reservations: Creates a new reservation. Returns HTTP 201 Created with payload: { "reservationId": "some-uuid" }.
+DELETE /reservations/{reservationId}: Cancels a reservation (the compensating transaction). Returns HTTP 204 No Content.
+Required Endpoints for Payment Service:
+
+POST /payments: Processes a payment. Returns HTTP 201 Created with payload: { "paymentId": "some-uuid" }.
+POST /refunds: Issues a refund for a payment (the compensating transaction). Accepts { "paymentId": "some-uuid" } in the request body. Returns HTTP 201 Created.
+Verification:
+
+Send HTTP requests to each of the specified endpoints across all four participant services.
+Verify the correct HTTP status codes and JSON response bodies are returned.
+5.
+The orchestrator must provide an endpoint to initiate a new booking saga, which completes successfully when all participant services succeed in sequence.
+
+Endpoint: POST /bookings
+
+Request Body:
+
+{
+  "userId": "user-123",
+  "flightDetails": {},
+  "hotelDetails": {},
+  "carDetails": {}
+}
+Success Response (201 Created):
+
+{
+  "sagaId": "a-unique-uuid",
+  "status": "STARTED"
+}
+Verification:
+
+Ensure all participant services are configured to return success.
+Send a POST request to the Orchestrator at /bookings.
+Verify a 201 Created response returning a valid sagaId and STARTED status.
+Query the Orchestrator's sagas database table a few seconds later; verify the corresponding saga record has reached a status of COMPLETED.
+6.
+If a step in the saga fails, the orchestrator must trigger compensating transactions for all previously completed steps in reverse order.
+
+Endpoint: POST /bookings
+
+Test Scenario: The Orchestrator must support a special payload field (failAt) that passes the failure instruction downstream to a specific participant service.
+
+Request Body (to trigger failure):
+
+{
+  "userId": "user-456",
+  "failAt": "hotel",
+  "flightDetails": {},
+  "hotelDetails": {},
+  "carDetails": {}
+}
+Failure Response (500 Internal Server Error or 409 Conflict):
+
+{
+  "sagaId": "a-unique-uuid",
+  "status": "FAILED",
+  "error": "Failed at HOTEL_RESERVATION step"
+}
+Verification:
+
+Configure the Hotel service to return an HTTP 500 or 409 when the failAt value is "hotel".
+Send a POST request to /bookings containing "failAt": "hotel".
+Verify the Orchestrator returns a non-2xx status code and the FAILED response schema.
+Verify the saga's final status in the sagas database table is FAILED.
+Verify that a compensating DELETE request was made to the Flight service's /reservations/{id} endpoint to roll back the initial flight booking.
+7.
+The orchestrator must expose an endpoint to retrieve the current status and detailed resource IDs of a specific saga instance.
+
+Endpoint: GET /bookings/{sagaId}
+
+Success Response (200 OK):
+
+{
+  "sagaId": "a-unique-uuid",
+  "status": "COMPLETED",
+  "createdAt": "iso-8601-timestamp",
+  "steps": {
+    "flightReservationId": "flight-res-id",
+    "hotelReservationId": "hotel-res-id",
+    "carReservationId": "car-res-id",
+    "paymentId": "payment-id"
+  }
+}
+Verification:
+
+Initiate a successful booking via POST /bookings to obtain a sagaId.
+Send a GET request to /bookings/{sagaId}.
+Verify the response status is 200 OK.
+Verify the response body matches the schema, listing the COMPLETED status and the specific generated reservation IDs for each participant service.
+8.
+The orchestrator must provide an endpoint to view the detailed execution history (audit trail) for a given saga, reflecting the events written to the saga_logs table.
+
+Endpoint: GET /sagas/{sagaId}/log
+
+Success Response (200 OK):
+
+{
+  "sagaId": "a-unique-uuid",
+  "logs": [
+    {
+      "stepName": "RESERVE_FLIGHT",
+      "status": "STARTED",
+      "timestamp": "iso-8601-timestamp"
+    },
+    {
+      "stepName": "RESERVE_FLIGHT",
+      "status": "COMPLETED",
+      "timestamp": "iso-8601-timestamp"
+    }
+  ]
+}
+Verification:
+
+Initiate a booking (either successful or failed) to obtain a sagaId.
+Send a GET request to /sagas/{sagaId}/log.
+Verify the response is 200 OK.
+For a successful booking, verify the JSON array contains log entries for all service steps in exact sequential order.
+For a failed booking, verify the array contains entries for the failure, followed by the reverse-order compensation steps.
+9.
+The orchestrator must handle network timeouts gracefully. If a participant service does not respond within a reasonable threshold (e.g., 30 seconds), the Orchestrator must treat it as a failure and trigger the compensation rollback workflow.
+
+Test Scenario: The Car service must delay its HTTP response by 35 seconds when a delayAt payload field is passed.
+
+Request Body:
+
+{
+  "userId": "user-789",
+  "delayAt": "car",
+  "flightDetails": {},
+  "hotelDetails": {},
+  "carDetails": {}
+}
+Verification:
+
+Configure the Car service to intentionally stall for 35 seconds when "delayAt": "car" is received.
+Configure the Orchestrator's internal HTTP client to abort requests after a strict 30-second timeout.
+Send the POST /bookings payload.
+Verify the Orchestrator returns a failure response within ~30 seconds.
+Check the sagas table to confirm the final status is marked FAILED.
+Verify that compensating DELETE requests were successfully dispatched to both the Hotel and Flight services.
+10.
+Candidate must submit required config files per submission instructions to allow automated setups.
+
+Verification:
+
+Evaluator validates docker-compose.yml, init.sql, .env.example, and specific Dockerfiles exist.
+
+
+Submission Instructions
+Submit a link to a public Git repository (e.g., GitHub, GitLab) containing your solution. The repository root must be well-organized and include the complete source code for all microservices. The following artifacts are MANDATORY for a valid submission:
+
+A comprehensive README.md containing architectural overview, setup instructions, and examples.
+A docker-compose.yml file capable of spinning up the entire microservice ecosystem (6 containers minimum) via docker-compose up --build -d.
+Dedicated Dockerfiles for the Orchestrator, Flight, Hotel, Car, and Payment services.
+An .env.example file that thoroughly documents all environment variables required by the system (service URLs, DB credentials, ports). Do NOT commit real secrets.
+A database/init.sql script (or equivalent) mounted by Docker to bootstrap the database schema. Ensure all participant service endpoints and the central Orchestrator endpoints strictly adhere to the provided core requirement contracts.
+Evaluation Overview
+Your submission will be evaluated based on functionality, code quality, and architectural execution. The core requirements will be programmatically tested by automated evaluation scripts that interact with your Orchestrator API endpoints and directly inspect your database state. This evaluation includes verifying the happy path, simulated failure/compensation paths, and strict timeout handling. Your codebase will also undergo automated code analysis to assess repository structure, maintainability, separation of concerns, and adherence to standard microservice practices. Ensure your docker-compose.yml is correctly configured for a pristine one-command setup, as this environment serves as the foundation for the automated test suite.

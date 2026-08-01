@@ -1,0 +1,98 @@
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: saga_db
+    environment:
+      POSTGRES_USER: saga_user
+      POSTGRES_PASSWORD: saga_password
+      POSTGRES_DB: saga_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U saga_user -d saga_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  flight_service:
+    build: ./flight-service
+    container_name: saga_flight_service
+    environment:
+      - PORT=3000
+    ports:
+      - "3001:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  hotel_service:
+    build: ./hotel-service
+    container_name: saga_hotel_service
+    environment:
+      - PORT=3000
+    ports:
+      - "3002:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  car_service:
+    build: ./car-service
+    container_name: saga_car_service
+    environment:
+      - PORT=3000
+    ports:
+      - "3003:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  payment_service:
+    build: ./payment-service
+    container_name: saga_payment_service
+    environment:
+      - PORT=3000
+    ports:
+      - "3004:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  orchestrator:
+    build: ./orchestrator-service
+    container_name: saga_orchestrator
+    environment:
+      - PORT=3000
+      - DATABASE_URL=postgresql://saga_user:saga_password@db:5432/saga_db
+      - FLIGHT_SERVICE_URL=http://flight_service:3000
+      - HOTEL_SERVICE_URL=http://hotel_service:3000
+      - CAR_SERVICE_URL=http://car_service:3000
+      - PAYMENT_SERVICE_URL=http://payment_service:3000
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => { process.exit(r.statusCode === 200 ? 0 : 1); })"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      db:
+        condition: service_healthy
+      flight_service:
+        condition: service_healthy
+      hotel_service:
+        condition: service_healthy
+      car_service:
+        condition: service_healthy
+      payment_service:
+        condition: service_healthy
